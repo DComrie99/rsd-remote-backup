@@ -293,7 +293,7 @@ class RSD_RB_Upload_Worker {
         // records the compression decision/outcome on the manifest (skipped,
         // compressed, or compress_failed-with-raw-fallback).
         $resolve_start = microtime( true );
-        list( $upload_path, $compression ) = self::resolve_upload_path( $job, $manifest_id );
+        list( $upload_path, $compression ) = self::resolve_upload_path( $job, $manifest_id, $start, $time_budget );
         $transfer_size = (int) filesize( $upload_path );
 
         RSD_RB_Logger::info( sprintf(
@@ -446,9 +446,14 @@ class RSD_RB_Upload_Worker {
      * would corrupt the transfer. Only jobs starting fresh (no session yet, zero
      * bytes sent) are eligible for compression.
      *
+     * @param float $start       Wall-clock start of this request (microtime(true)), used only to
+     *                           decide whether there's headroom left to checksum the compressed
+     *                           copy — see the compression branch below.
+     * @param int   $time_budget The rsd_rb_time_budget setting, same purpose.
+     *
      * @return array{0:string,1:?array} [upload_path, compression result-or-null]
      */
-    private static function resolve_upload_path( array $job, int $manifest_id ): array {
+    private static function resolve_upload_path( array $job, int $manifest_id, float $start, int $time_budget ): array {
         $job_id      = (int) $job['id'];
         $filepath    = $job['filepath'];
         $upload_path = $job['upload_path'] ?? '';
@@ -485,6 +490,24 @@ class RSD_RB_Upload_Worker {
 
         RSD_RB_Manifest::mark_compressed( $manifest_id, $result );
         RSD_RB_Queue::set_upload_path( $job_id, $result['path'], $result );
+
+        // Checksumming a large compressed copy can itself take several seconds.
+        // Only attempt it here if compression didn't already eat most of this
+        // request's time budget — skipping is safe, RSD_RB_Manifest::checksum_compressed()'s
+        // docblock explains the self-heal path. This is what actually prevents
+        // the fatal timeout: the upload_path/local_zip_path above are already
+        // persisted regardless of what happens next.
+        $elapsed = microtime( true ) - $start;
+        if ( $elapsed < $time_budget * 0.5 ) {
+            RSD_RB_Manifest::checksum_compressed( $manifest_id, $result['path'] );
+        } else {
+            RSD_RB_Logger::info( sprintf(
+                'Upload worker: job #%d skipping compressed-file checksum this tick (%.1fs of %ds budget already used by compression) — will backfill on download.',
+                $job_id,
+                $elapsed,
+                $time_budget
+            ) );
+        }
 
         return array( $result['path'], $result );
     }

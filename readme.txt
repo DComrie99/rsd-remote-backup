@@ -4,7 +4,7 @@ Tags: backup, google drive, onedrive, all-in-one wp migration, ai1wm
 Requires at least: 6.0
 Tested up to: 6.7
 Requires PHP: 7.4
-Stable tag: 0.9.4
+Stable tag: 0.9.5
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -54,6 +54,9 @@ Your OAuth consent screen is in "Testing" mode. Google expires refresh tokens af
 in that state. Publish your consent screen to "In production" in the Google Cloud Console.
 
 == Changelog ==
+
+= 0.9.5 =
+* Fix: a large backup whose compression ran close to the PHP execution-time limit could hit a fatal timeout while hashing the freshly-compressed copy, killing the request before the compressed file's location was ever saved. The job then looked stalled, got reset, and recompressed the same file from scratch on every retry — burning CPU for hours and leaving an orphaned compressed temp file behind each time. The compressed file's location is now saved immediately after compression succeeds (so a retry reuses it instead of recompressing), and the checksum of the compressed copy is only attempted when compression left real time budget to spare — it's backfilled from the downloaded copy later if skipped.
 
 = 0.9.4 =
 * Tidy: Status & Log screen no longer inline-renders the Wordfence Firewall Summary or All-in-One WP Migration Schedule tables (that data is still collected and available via the `server-stats` REST endpoint for the CRM). Environment Diagnostics moved off the Status & Log tab onto its own new "Diagnostics" tab.

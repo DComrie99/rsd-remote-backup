@@ -285,10 +285,26 @@ class RSD_RB_Manifest {
         self::update( $manifest_id, array( 'status' => self::STATUS_COMPRESSING ) );
     }
 
-    /** @param array $result RSD_RB_Compressor::compress()'s return value. */
+    /**
+     * @param array $result RSD_RB_Compressor::compress()'s return value.
+     *
+     * Deliberately does NOT hash the compressed file here. hash_file() on a
+     * multi-hundred-MB copy can itself take several seconds, and this runs
+     * back-to-back with compression — already the slowest step in the
+     * request. Stacking a synchronous hash on top of a compression that's
+     * already close to the time budget risks tipping the *total* request
+     * past PHP's max_execution_time, a fatal, uncatchable timeout that aborts
+     * before this update() ever runs — leaving local_zip_path unrecorded and
+     * forcing the next tick to recompress from scratch, over and over
+     * (real incident: a job stuck recompressing for ~6 hours, 2026-08-02,
+     * leaving one orphaned compressed temp file per failed attempt).
+     * Persisting this metadata first means a crash during the checksum step
+     * (see checksum_compressed()) still leaves the compressed copy durably
+     * known to the job/manifest, so the next tick uploads it instead of
+     * redoing the work.
+     */
     public static function mark_compressed( int $manifest_id, array $result ): void {
-        $checksum = self::checksum( $result['path'] );
-        $ratio    = $result['original_size'] > 0
+        $ratio = $result['original_size'] > 0
             ? round( $result['compressed_size'] / $result['original_size'], 4 )
             : null;
 
@@ -298,9 +314,28 @@ class RSD_RB_Manifest {
             'compressed_size_bytes' => $result['compressed_size'],
             'compression_ratio'     => $ratio,
             'compression_time_ms'   => $result['duration_ms'],
-            'compressed_checksum'   => $checksum,
             'status'                => self::STATUS_COMPRESSED,
         ) );
+    }
+
+    /**
+     * Best-effort checksum of the compressed copy — call only after the
+     * compressed file's location is already durably recorded (mark_compressed()
+     * above, plus RSD_RB_Queue::set_upload_path()). If hash_file() itself blows
+     * the request's remaining time budget, that's a fatal the caller can't
+     * catch, but by this point there's nothing left to lose: the pipeline
+     * already knows where the compressed file lives and will upload it fine
+     * without a checksum. Left empty here, RSD_RB_Download_Worker::verify_and_stage()
+     * backfills it later from the downloaded copy — same self-heal pattern
+     * already used for original_checksum.
+     */
+    public static function checksum_compressed( int $manifest_id, string $filepath ): void {
+        $checksum = self::checksum( $filepath );
+        if ( null === $checksum ) {
+            RSD_RB_Logger::warning( 'Manifest #' . $manifest_id . ': could not checksum compressed copy ' . basename( $filepath ) . ' — left unverified, will backfill on next download.' );
+            return;
+        }
+        self::update( $manifest_id, array( 'compressed_checksum' => $checksum ) );
     }
 
     /** Compression was enabled but failed (no method, low disk space, or the attempt errored) — still uploads raw. */
