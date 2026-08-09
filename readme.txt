@@ -4,7 +4,7 @@ Tags: backup, google drive, onedrive, all-in-one wp migration, ai1wm
 Requires at least: 6.0
 Tested up to: 6.7
 Requires PHP: 7.4
-Stable tag: 0.9.5
+Stable tag: 1.0.0
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -54,6 +54,12 @@ Your OAuth consent screen is in "Testing" mode. Google expires refresh tokens af
 in that state. Publish your consent screen to "In production" in the Google Cloud Console.
 
 == Changelog ==
+
+= 1.0.0 =
+* Security: backup filenames returned by the connected cloud provider (OneDrive/Google Drive) are now reduced to a bare filename (no directory components) before being stored or used to build any local filesystem path — closes a path-traversal issue where a malicious/compromised object in the connected cloud storage could otherwise cause a "Download & prepare" restore to write outside the backup directory.
+* Security: the `unzip`-binary decompression fallback (used only when PHP's ZipArchive extension isn't available) now validates every entry name in a zip before extracting, rejecting archives with unsafe (`../`, absolute) entry paths — closes a zip-slip issue in that fallback path.
+* Security: decompression of a downloaded backup is now capped at a hard maximum output size (20 GiB by default, filterable via `rsd_rb_max_decompressed_bytes`), independent of any size recorded on the backup's own manifest row — guards against a zip/gzip bomb exhausting disk space.
+* Security: stored OAuth tokens and client secrets are now encrypted with AES-256-GCM (authenticated encryption) instead of AES-256-CBC, so tampering with the stored ciphertext is detected rather than silently accepted. Existing values encrypted under the previous format continue to decrypt correctly and are upgraded automatically the next time they're saved.
 
 = 0.9.5 =
 * Fix: a large backup whose compression ran close to the PHP execution-time limit could hit a fatal timeout while hashing the freshly-compressed copy, killing the request before the compressed file's location was ever saved. The job then looked stalled, got reset, and recompressed the same file from scratch on every retry — burning CPU for hours and leaving an orphaned compressed temp file behind each time. The compressed file's location is now saved immediately after compression succeeds (so a retry reuses it instead of recompressing), and the checksum of the compressed copy is only attempted when compression left real time budget to spare — it's backfilled from the downloaded copy later if skipped.

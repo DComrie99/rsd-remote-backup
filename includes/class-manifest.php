@@ -67,6 +67,7 @@ class RSD_RB_Manifest {
      *             stability check and this call — nothing to record).
      */
     public static function create( string $original_filename, string $filepath, string $provider ): int {
+        $original_filename = self::sanitize_remote_filename( $original_filename );
         $size = @filesize( $filepath );
 
         if ( false === $size ) {
@@ -127,7 +128,7 @@ class RSD_RB_Manifest {
         global $wpdb;
 
         $data = array(
-            'original_filename'    => $original_filename,
+            'original_filename'    => self::sanitize_remote_filename( $original_filename ),
             'provider'              => $provider,
             'original_checksum'     => '',
             'remote_path'           => $remote_id,
@@ -174,7 +175,7 @@ class RSD_RB_Manifest {
         $checksum  = $has_local ? self::checksum( $filepath ) : null;
 
         $data = array(
-            'original_filename'   => $job['filename'],
+            'original_filename'   => self::sanitize_remote_filename( $job['filename'] ),
             'provider'             => $job['provider'],
             'original_checksum'    => $checksum ?? '',
             'remote_path'          => $job['remote_id'],
@@ -616,5 +617,23 @@ class RSD_RB_Manifest {
     private static function checksum( string $filepath ): ?string {
         $hash = @hash_file( 'sha256', $filepath );
         return false !== $hash ? $hash : null;
+    }
+
+    /**
+     * Reduce a filename to a bare, non-traversable basename before it's ever
+     * persisted. original_filename ultimately reaches RSD_RB_Download_Worker::stage(),
+     * which uses it to build a rename() destination — for rows created via
+     * create_from_remote()/create_from_legacy_job() that filename comes straight
+     * from the connected cloud provider's list_backups() response (untrusted:
+     * anyone with write access to that OneDrive/Google Drive folder controls
+     * it), so without this a name like "../../wp-content/mu-plugins/x.php"
+     * would otherwise flow through to a filesystem write outside the backup
+     * directory. Applied uniformly (including the locally-detected create()
+     * path) so every manifest row gets the same guarantee rather than relying
+     * on each caller to already be safe.
+     */
+    private static function sanitize_remote_filename( string $name ): string {
+        $name = wp_basename( str_replace( '\\', '/', $name ) );
+        return ( '' === $name || '.' === $name || '..' === $name ) ? 'unnamed-backup.wpress' : $name;
     }
 }

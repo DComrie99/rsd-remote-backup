@@ -217,7 +217,18 @@ class RSD_RB_Download_Worker {
         if ( ! is_dir( $target_dir ) ) {
             wp_mkdir_p( $target_dir );
         }
-        $target = $target_dir . $original_filename;
+
+        // Defense in depth: original_filename should already be a bare
+        // basename (RSD_RB_Manifest::sanitize_remote_filename() strips any
+        // directory component at manifest-creation time), but this is the
+        // actual filesystem write, so re-derive it here too rather than
+        // trusting that guarantee holds forever.
+        $safe_filename = wp_basename( str_replace( '\\', '/', $original_filename ) );
+        if ( '' === $safe_filename || '.' === $safe_filename || '..' === $safe_filename ) {
+            throw new RuntimeException( 'Refusing to stage backup with an invalid filename.' );
+        }
+
+        $target = $target_dir . $safe_filename;
 
         // Re-staging the same backup (e.g. after a prior restore attempt) should
         // replace any earlier staged copy rather than fail.

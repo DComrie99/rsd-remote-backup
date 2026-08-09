@@ -218,20 +218,57 @@ class RSD_RB_Compressor {
             return false;
         }
 
+        $ok = false;
         switch ( $method ) {
             case 'native-gzip':
                 @exec( sprintf( 'gzip -dc %s > %s 2>/dev/null', escapeshellarg( $src ), escapeshellarg( $dest ) ), $out, $code );
-                return 0 === $code && file_exists( $dest ) && filesize( $dest ) > 0;
+                $ok = 0 === $code && file_exists( $dest ) && filesize( $dest ) > 0;
+                break;
 
             case 'native-zip':
             case 'ziparchive':
                 // Both produce a standard zip archive — extraction doesn't depend
                 // on which tool originally created it.
-                return self::extract_single_entry_zip( $src, $dest );
+                $ok = self::extract_single_entry_zip( $src, $dest );
+                break;
 
             default:
                 return false;
         }
+
+        if ( ! $ok ) {
+            return false;
+        }
+
+        // Zip-bomb / disk-exhaustion guard: $src came from a remote provider
+        // (see class-manifest.php) and the size recorded on its manifest row
+        // is only ever as trustworthy as that same listing, so it can't be
+        // used to bound how large the decompressed output is allowed to get.
+        // Check the actual result instead of trusting anything recorded ahead of time.
+        $size = @filesize( $dest );
+        if ( false === $size || $size > self::max_decompressed_bytes() ) {
+            RSD_RB_Logger::error( sprintf(
+                'Compression: decompressed output of %s exceeds the %s cap — refusing to stage it.',
+                basename( $src ),
+                size_format( self::max_decompressed_bytes(), 2 )
+            ) );
+            self::cleanup( $dest );
+            return false;
+        }
+
+        return true;
+    }
+
+    /**
+     * Hard ceiling on decompressed output size, independent of whatever size
+     * a manifest row happens to have recorded — for a remote-sourced backup
+     * (see class-manifest.php), that recorded size came from the same
+     * untrusted provider listing as the file itself, so it can't be trusted
+     * to bound a zip/gzip bomb. Filterable since a legitimate multi-site
+     * install's uncompressed .wpress can genuinely be tens of GB.
+     */
+    public static function max_decompressed_bytes(): int {
+        return (int) apply_filters( 'rsd_rb_max_decompressed_bytes', 20 * 1024 * 1024 * 1024 ); // 20 GiB
     }
 
     /** Whether $method (a value previously recorded on a manifest row) can actually run on this host right now. */
@@ -273,12 +310,41 @@ class RSD_RB_Compressor {
 
         // No ZipArchive — fall back to the native unzip binary, extracting to a scratch dir.
         if ( self::binary_exists( 'unzip' ) ) {
+            // `unzip` writes files following the archive's own entry paths, so
+            // an entry named e.g. "../../../wp-content/x.php" would escape the
+            // scratch dir the instant extraction runs — before the glob()/
+            // rename() below ever gets a say. Since this zip is untrusted
+            // (built from a remote-sourced backup, see class-manifest.php),
+            // list and validate every entry name first and refuse the whole
+            // archive if anything looks unsafe.
+            $listing = array();
+            @exec( sprintf( 'unzip -Z1 %s 2>/dev/null', escapeshellarg( $src ) ), $listing, $list_code );
+            if ( 0 !== $list_code || empty( $listing ) ) {
+                return false;
+            }
+            foreach ( $listing as $entry ) {
+                if ( '' === $entry || '/' === $entry[0] || '\\' === $entry[0] || false !== strpos( $entry, '..' ) ) {
+                    RSD_RB_Logger::error( 'Compression: refusing to extract zip with unsafe entry name "' . $entry . '".' );
+                    return false;
+                }
+            }
+
             $scratch = self::ensure_temp_dir() . 'extract-' . uniqid( '', true ) . '/';
             wp_mkdir_p( $scratch );
             @exec( sprintf( 'unzip -o %s -d %s 2>&1', escapeshellarg( $src ), escapeshellarg( $scratch ) ), $out, $code );
 
-            $extracted = 0 === $code ? glob( $scratch . '*' ) : false;
-            $ok        = ! empty( $extracted ) && @rename( $extracted[0], $dest );
+            // Belt-and-braces alongside the entry-name check above: confirm
+            // whatever we're about to move actually resolved inside the
+            // scratch dir before touching it.
+            $extracted    = 0 === $code ? glob( $scratch . '*' ) : false;
+            $real_scratch = realpath( $scratch );
+            $ok           = false;
+            if ( ! empty( $extracted ) && false !== $real_scratch ) {
+                $real_extracted = realpath( $extracted[0] );
+                if ( false !== $real_extracted && 0 === strpos( $real_extracted, $real_scratch . DIRECTORY_SEPARATOR ) ) {
+                    $ok = @rename( $extracted[0], $dest );
+                }
+            }
 
             self::rrmdir( $scratch );
             return $ok && file_exists( $dest ) && filesize( $dest ) > 0;

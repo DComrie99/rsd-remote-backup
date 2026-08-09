@@ -2,32 +2,49 @@
 defined( 'ABSPATH' ) || exit;
 
 /**
- * AES-256-CBC encryption/decryption for storing OAuth tokens at rest.
+ * AES-256-GCM (authenticated) encryption/decryption for storing OAuth tokens
+ * at rest. Also reads (never writes) the plugin's original AES-256-CBC
+ * format, so upgrading to this version doesn't invalidate anything already
+ * saved — a value written before this fix simply keeps decrypting via the
+ * legacy path below until it's next re-saved via encrypt(), which upgrades
+ * it to the new envelope.
+ *
+ * CBC alone has no integrity check: ciphertext can be bit-flipped by anyone
+ * with write access to wp_options (e.g. via some unrelated compromise) with
+ * no way for decrypt() to detect the tampering. GCM's authentication tag
+ * closes that gap for everything encrypted from this version onward.
  *
  * Key precedence:
  *   1. RSD_RB_ENCRYPTION_KEY constant (define in wp-config.php — best option).
  *   2. Derived from WordPress auth salts (good on dedicated hosting; weaker on shared).
  *
- * Format stored: base64( iv [16 bytes] . ciphertext )
+ * Format stored (current):  base64( VERSION[1] . iv[12] . tag[16] . ciphertext )
+ * Format stored (legacy, read-only): base64( iv[16] . ciphertext )
  */
 class RSD_RB_Crypto {
 
-    const CIPHER = 'aes-256-cbc';
-    const IV_LEN = 16;
+    const CIPHER  = 'aes-256-gcm';
+    const IV_LEN  = 12;
+    const TAG_LEN = 16;
+    const VERSION = "\x02"; // marks the AEAD (GCM) envelope below.
+
+    const LEGACY_CIPHER = 'aes-256-cbc';
+    const LEGACY_IV_LEN = 16;
 
     // -------------------------------------------------------------------------
 
     public static function encrypt( string $plaintext ): string {
         $key = self::get_key();
         $iv  = random_bytes( self::IV_LEN );
+        $tag = '';
 
-        $ciphertext = openssl_encrypt( $plaintext, self::CIPHER, $key, OPENSSL_RAW_DATA, $iv );
+        $ciphertext = openssl_encrypt( $plaintext, self::CIPHER, $key, OPENSSL_RAW_DATA, $iv, $tag, '', self::TAG_LEN );
 
         if ( false === $ciphertext ) {
             throw new RuntimeException( 'AI1WM RB: encryption failed.' );
         }
 
-        return base64_encode( $iv . $ciphertext );
+        return base64_encode( self::VERSION . $iv . $tag . $ciphertext );
     }
 
     /**
@@ -38,7 +55,7 @@ class RSD_RB_Crypto {
      *         plugin (a real client secret value structurally can't collide
      *         with this — see decrypt_stored_secret() in class-settings.php).
      * @throws RuntimeException If $encoded IS shaped like our ciphertext but
-     *         neither the current nor legacy key can decrypt it. NOT safe to
+     *         no known key/format combination can decrypt it. NOT safe to
      *         treat as plaintext — the raw ciphertext blob is not a usable
      *         secret, and returning it as one is exactly what silently broke
      *         OAuth reconnection on a live site (see get_legacy_key() below).
@@ -48,21 +65,52 @@ class RSD_RB_Crypto {
      *        re-save via encrypt() in that case to migrate off it, so
      *        subsequent reads (some of which, like token validity checks,
      *        run frequently) don't need the fallback again. Always set to
-     *        false before either key is attempted, so it's meaningful even
-     *        if a caller inspects it after a caught exception.
+     *        false before any key/format is attempted, so it's meaningful
+     *        even if a caller inspects it after a caught exception.
      */
     public static function decrypt( string $encoded, ?bool &$used_legacy_key = null ): string {
         $used_legacy_key = false;
         $data            = base64_decode( $encoded, true );
 
-        if ( false === $data || strlen( $data ) <= self::IV_LEN ) {
+        if ( false === $data || strlen( $data ) <= self::LEGACY_IV_LEN ) {
             throw new RSD_RB_Crypto_Malformed_Exception( 'AI1WM RB: decryption failed — malformed data.' );
         }
 
-        $iv         = substr( $data, 0, self::IV_LEN );
-        $ciphertext = substr( $data, self::IV_LEN );
+        // Current format: versioned AEAD (GCM) envelope.
+        if ( self::VERSION === $data[0] && strlen( $data ) > 1 + self::IV_LEN + self::TAG_LEN ) {
+            $iv         = substr( $data, 1, self::IV_LEN );
+            $tag        = substr( $data, 1 + self::IV_LEN, self::TAG_LEN );
+            $ciphertext = substr( $data, 1 + self::IV_LEN + self::TAG_LEN );
 
-        $plaintext = openssl_decrypt( $ciphertext, self::CIPHER, self::get_key(), OPENSSL_RAW_DATA, $iv );
+            $plaintext = openssl_decrypt( $ciphertext, self::CIPHER, self::get_key(), OPENSSL_RAW_DATA, $iv, $tag );
+            if ( false !== $plaintext ) {
+                return $plaintext;
+            }
+
+            if ( ! defined( 'RSD_RB_ENCRYPTION_KEY' ) || '' === RSD_RB_ENCRYPTION_KEY ) {
+                $legacy_plaintext = openssl_decrypt( $ciphertext, self::CIPHER, self::get_legacy_key(), OPENSSL_RAW_DATA, $iv, $tag );
+                if ( false !== $legacy_plaintext ) {
+                    $used_legacy_key = true;
+                    return $legacy_plaintext;
+                }
+            }
+
+            // Same version byte, but neither key authenticates it under GCM —
+            // fall through to the legacy CBC attempt below only as a last
+            // resort (see note there); a genuine GCM envelope will never
+            // succeed under CBC, so this costs nothing when it's a real tamper/
+            // wrong-key case, which the final throw below still catches.
+        }
+
+        // Legacy format (pre-AEAD, no version byte): AES-256-CBC. Every value
+        // encrypted before this fix looks like this — kept read-only so
+        // existing stored OAuth tokens/client secrets don't get invalidated
+        // by upgrading to GCM. Callers re-save via encrypt() on successful
+        // read where it matters, which upgrades the stored value.
+        $iv         = substr( $data, 0, self::LEGACY_IV_LEN );
+        $ciphertext = substr( $data, self::LEGACY_IV_LEN );
+
+        $plaintext = openssl_decrypt( $ciphertext, self::LEGACY_CIPHER, self::get_key(), OPENSSL_RAW_DATA, $iv );
         if ( false !== $plaintext ) {
             return $plaintext;
         }
@@ -71,7 +119,7 @@ class RSD_RB_Crypto {
         // this exists. Only meaningful when RSD_RB_ENCRYPTION_KEY isn't
         // defined, since that path never included home_url() at all.
         if ( ! defined( 'RSD_RB_ENCRYPTION_KEY' ) || '' === RSD_RB_ENCRYPTION_KEY ) {
-            $legacy_plaintext = openssl_decrypt( $ciphertext, self::CIPHER, self::get_legacy_key(), OPENSSL_RAW_DATA, $iv );
+            $legacy_plaintext = openssl_decrypt( $ciphertext, self::LEGACY_CIPHER, self::get_legacy_key(), OPENSSL_RAW_DATA, $iv );
             if ( false !== $legacy_plaintext ) {
                 $used_legacy_key = true;
                 return $legacy_plaintext;
