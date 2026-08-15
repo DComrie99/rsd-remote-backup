@@ -4,7 +4,7 @@ Tags: backup, google drive, onedrive, all-in-one wp migration, ai1wm
 Requires at least: 6.0
 Tested up to: 6.7
 Requires PHP: 7.4
-Stable tag: 1.0.0
+Stable tag: 1.0.1
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -54,6 +54,9 @@ Your OAuth consent screen is in "Testing" mode. Google expires refresh tokens af
 in that state. Publish your consent screen to "In production" in the Google Cloud Console.
 
 == Changelog ==
+
+= 1.0.1 =
+* Diagnostic: compression events now log a host resource-pressure snapshot (server load average, plus CloudLinux's own `/proc/lve/resources` account usage-vs-limit table when present) taken immediately before and after the compress step — lets a slow compression be correlated against what the host was actually doing at the time, without needing WHM/LVE Manager access.
 
 = 1.0.0 =
 * Security: backup filenames returned by the connected cloud provider (OneDrive/Google Drive) are now reduced to a bare filename (no directory components) before being stored or used to build any local filesystem path — closes a path-traversal issue where a malicious/compromised object in the connected cloud storage could otherwise cause a "Download & prepare" restore to write outside the backup directory.

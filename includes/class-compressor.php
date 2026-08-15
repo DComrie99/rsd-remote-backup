@@ -55,9 +55,11 @@ class RSD_RB_Compressor {
         $dir  = self::ensure_temp_dir();
         $dest = $dir . basename( $filepath ) . self::extension_for( $method ) . '.' . uniqid( '', true );
 
+        $before      = self::capture_resource_snapshot();
         $start       = microtime( true );
         $ok          = self::do_compress_file( $filepath, $dest, $method );
         $duration_ms = (int) round( ( microtime( true ) - $start ) * 1000 );
+        $after       = self::capture_resource_snapshot();
 
         if ( ! $ok ) {
             RSD_RB_Logger::warning( 'Compression: ' . basename( $filepath ) . ' failed via ' . $method . ' — uploading uncompressed.' );
@@ -68,13 +70,14 @@ class RSD_RB_Compressor {
         $compressed_size = (int) filesize( $dest );
 
         RSD_RB_Logger::info( sprintf(
-            'Compression: %s — %s to %s (%d%% smaller) via %s in %dms.',
+            'Compression: %s — %s to %s (%d%% smaller) via %s in %dms. %s',
             basename( $filepath ),
             size_format( $filesize, 2 ),
             size_format( $compressed_size, 2 ),
             $filesize > 0 ? round( ( 1 - $compressed_size / $filesize ) * 100 ) : 0,
             $method,
-            $duration_ms
+            $duration_ms,
+            self::describe_resource_snapshots( $before, $after )
         ) );
 
         return array(
@@ -84,6 +87,61 @@ class RSD_RB_Compressor {
             'compressed_size' => $compressed_size,
             'duration_ms'     => $duration_ms,
         );
+    }
+
+    /**
+     * Diagnostic-only snapshot of host resource pressure, taken immediately
+     * before/after the actual compress call so a slow compression can be
+     * correlated against what the host was doing at the time — investigating
+     * a fleet-wide slow-compression pattern (2026-08) where the affected sites
+     * sit on a shared CloudLinux reseller package and the admin has no WHM/LVE
+     * Manager access to check it directly.
+     *
+     * `/proc/lve/resources` is CloudLinux's own per-account resource file —
+     * readable from inside the account's own LVE jail (no root/WHM needed),
+     * by design, so tenants can see their own CPU/MEM/IO/EP usage-vs-limit
+     * without a panel. Captured raw/unparsed here rather than picking apart
+     * specific columns — safer than guessing at a format this codebase has
+     * never actually seen a live sample of; parsing can follow once real
+     * samples are in hand. No-ops (both fields null) on any non-CloudLinux
+     * host, which is the common case and not itself noteworthy.
+     *
+     * @return array{load_avg: array{0:float,1:float,2:float}|null, lve: string|null}
+     */
+    private static function capture_resource_snapshot(): array {
+        $snapshot = array(
+            'load_avg' => function_exists( 'sys_getloadavg' ) ? sys_getloadavg() : null,
+            'lve'      => null,
+        );
+
+        $lve_path = '/proc/lve/resources';
+        if ( @is_readable( $lve_path ) ) {
+            $raw = @file_get_contents( $lve_path );
+            if ( false !== $raw && '' !== trim( $raw ) ) {
+                $snapshot['lve'] = trim( $raw );
+            }
+        }
+
+        return $snapshot;
+    }
+
+    /** Compact one-line rendering of two capture_resource_snapshot() results for the compression log line. */
+    private static function describe_resource_snapshots( array $before, array $after ): string {
+        $format_load = static function ( ?array $load ): string {
+            return $load ? implode( ', ', array_map( static fn( $l ) => round( $l, 2 ), $load ) ) : 'n/a';
+        };
+
+        $parts = array(
+            sprintf( 'LoadAvg before=[%s] after=[%s]', $format_load( $before['load_avg'] ), $format_load( $after['load_avg'] ) ),
+        );
+
+        // Collapse to single-line for the log — /proc/lve/resources is itself a small multi-line table.
+        if ( null !== $before['lve'] || null !== $after['lve'] ) {
+            $collapse = static fn( ?string $s ): string => null === $s ? 'unavailable' : preg_replace( '/\s+/', ' ', $s );
+            $parts[]  = sprintf( 'LVE before=[%s] after=[%s]', $collapse( $before['lve'] ), $collapse( $after['lve'] ) );
+        }
+
+        return implode( ' ', $parts );
     }
 
     /** Delete a temp file produced by compress()/benchmark(). Safe to call on any path. */
