@@ -50,6 +50,18 @@ class RSD_RB_Queue {
     // -------------------------------------------------------------------------
     // Enqueue
 
+    // Named MySQL advisory lock guarding the file_is_known()-check-then-insert
+    // pair in enqueue() below — same pattern as SLOT_LOCK_NAME further down.
+    // Without it, two overlapping scan invocations (e.g. WP-Cron's own pseudo-
+    // cron firing twice close together, or a manual "Trigger Upload"/scan
+    // action landing while a scheduled tick is still running — this plugin's
+    // WP-Cron-only pipeline has no atomicity guarantee against that) can both
+    // read "not known yet" before either INSERT commits, creating two job rows
+    // for the same filename+provider that then independently compress/upload
+    // the same source file concurrently — a real incident, not theoretical
+    // (2026-08-15, duplicate jobs for the same .wpress file both mid-upload).
+    private const ENQUEUE_LOCK_NAME = 'rsd_rb_scan_enqueue';
+
     /**
      * Add a new job for a file.  No-op if a job already exists for this
      * filename + provider combination (prevents duplicate enqueues if the
@@ -62,29 +74,53 @@ class RSD_RB_Queue {
         global $wpdb;
         $table = $wpdb->prefix . RSD_RB_TABLE;
 
-        // Guard: check first (cheap), then insert.
-        if ( self::file_is_known( $filename, $provider ) ) {
+        // Hold the named lock across the check-then-insert — see ENQUEUE_LOCK_NAME
+        // above. A failed acquire (another process holding it past the timeout)
+        // fails safe by skipping this enqueue rather than risking a duplicate;
+        // the next scan tick will pick the file up again since it's still
+        // genuinely unenqueued.
+        if ( ! self::acquire_enqueue_lock() ) {
+            RSD_RB_Logger::warning( 'Queue: could not acquire enqueue lock for ' . $filename . ' — skipping this tick, will retry next scan.' );
             return false;
         }
 
-        $data    = array(
-            'filename' => $filename,
-            'filepath' => $filepath,
-            'filesize' => $filesize,
-            'provider' => $provider,
-            'status'   => self::STATUS_PENDING,
-            'location' => self::LOCATION_LOCAL,
-        );
-        $formats = array( '%s', '%s', '%d', '%s', '%s', '%s' );
+        try {
+            if ( self::file_is_known( $filename, $provider ) ) {
+                return false;
+            }
 
-        if ( $manifest_id > 0 ) {
-            $data['manifest_id'] = $manifest_id;
-            $formats[]           = '%d';
+            $data    = array(
+                'filename' => $filename,
+                'filepath' => $filepath,
+                'filesize' => $filesize,
+                'provider' => $provider,
+                'status'   => self::STATUS_PENDING,
+                'location' => self::LOCATION_LOCAL,
+            );
+            $formats = array( '%s', '%s', '%d', '%s', '%s', '%s' );
+
+            if ( $manifest_id > 0 ) {
+                $data['manifest_id'] = $manifest_id;
+                $formats[]           = '%d';
+            }
+
+            $rows = $wpdb->insert( $table, $data, $formats );
+
+            return (bool) $rows;
+        } finally {
+            self::release_enqueue_lock();
         }
+    }
 
-        $rows = $wpdb->insert( $table, $data, $formats );
+    private static function acquire_enqueue_lock(): bool {
+        global $wpdb;
+        $acquired = $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s, %d)', self::ENQUEUE_LOCK_NAME, 5 ) );
+        return '1' === (string) $acquired;
+    }
 
-        return (bool) $rows;
+    private static function release_enqueue_lock(): void {
+        global $wpdb;
+        $wpdb->query( $wpdb->prepare( 'SELECT RELEASE_LOCK(%s)', self::ENQUEUE_LOCK_NAME ) );
     }
 
     // -------------------------------------------------------------------------
