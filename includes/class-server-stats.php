@@ -336,14 +336,20 @@ class RSD_RB_Server_Stats {
 
     /**
      * Looks up the homepage's own row in wpr_performance_monitoring and
-     * extracts its Core Web Vitals from the `metric_data` JSON column.
-     * Matched against both a bare and trailing-slash form of home_url(),
-     * since it's undocumented which form WP Rocket stores the URL in.
+     * extracts its own score plus Core Web Vitals from the `metric_data` JSON
+     * column. Matched against both a bare and trailing-slash form of
+     * home_url(), since it's undocumented which form WP Rocket stores the
+     * URL in. `score` (added in plugin v1.0.4) is that row's own value,
+     * distinct from `global_score` above (a site-wide average across all
+     * tracked pages) — deliberately homepage-specific so CRM's report can
+     * pair it with the homepage-only Core Web Vitals rather than mixing a
+     * site-wide number with page-specific ones.
      *
      * @param string $table Fully-prefixed wpr_performance_monitoring table name.
-     * @return array|null Null if no completed homepage row (or no metric_data
-     *                     on it) exists — e.g. no scan has completed yet, or
-     *                     this WP Rocket version predates metric_data.
+     * @return array|null Null if no completed homepage row exists at all
+     *                     (e.g. no scan has completed yet). If the row exists
+     *                     but predates metric_data, `score` is still returned
+     *                     with the CWV fields as null.
      */
     private static function collect_wp_rocket_homepage_metrics( string $table ): ?array {
         global $wpdb;
@@ -351,24 +357,25 @@ class RSD_RB_Server_Stats {
         $home       = untrailingslashit( home_url() );
         $home_slash = $home . '/';
 
-        $raw = $wpdb->get_var(
+        $row = $wpdb->get_row(
             $wpdb->prepare(
-                "SELECT metric_data FROM {$table} WHERE status = 'completed' AND (url = %s OR url = %s) ORDER BY modified DESC LIMIT 1",
+                "SELECT score, metric_data FROM {$table} WHERE status = 'completed' AND (url = %s OR url = %s) ORDER BY modified DESC LIMIT 1",
                 $home,
                 $home_slash
             )
         );
 
-        if ( empty( $raw ) ) {
+        if ( empty( $row ) ) {
             return null;
         }
 
-        $data = json_decode( $raw, true );
+        $data = json_decode( $row->metric_data, true );
         if ( ! is_array( $data ) ) {
-            return null;
+            $data = array();
         }
 
         return array(
+            'score'   => isset( $row->score ) && '' !== $row->score ? (int) $row->score : null,
             'lcp_ms'  => isset( $data['largest_contentful_paint'] ) ? (float) $data['largest_contentful_paint'] : null,
             'tbt_ms'  => isset( $data['total_blocking_time'] ) ? (float) $data['total_blocking_time'] : null,
             'cls'     => isset( $data['cumulative_layout_shift'] ) ? (float) $data['cumulative_layout_shift'] : null,
