@@ -287,10 +287,17 @@ class RSD_RB_Server_Stats {
      * which requires an authenticated wp-admin user and isn't reachable from a
      * REST request authenticated only with this plugin's own API key.
      *
+     * Also pulls the homepage's own Core Web Vitals (LCP/TBT/CLS/TTFB) out of
+     * that same table's `metric_data` column — a later addition to WP Rocket's
+     * schema (JSON-encoded per-URL metrics; see MetricFormatter/GlobalMetrics
+     * Calculator in WP Rocket 3.22+) that older WP Rocket versions won't have
+     * populated even if the column exists.
+     *
      * Coupled to WP Rocket's internal, undocumented schema — if a future WP
-     * Rocket version renames/restructures wpr_performance_monitoring, this
-     * will start returning insights_available=false rather than erroring,
-     * but the numbers will stop showing up until this is updated to match.
+     * Rocket version renames/restructures wpr_performance_monitoring or the
+     * metric_data JSON shape, this will start returning insights_available=false
+     * (or a null homepage_metrics) rather than erroring, but the numbers will
+     * stop showing up until this is updated to match.
      *
      * @return array|null Null if WP Rocket is not active on this site.
      */
@@ -323,6 +330,49 @@ class RSD_RB_Server_Stats {
             'global_score'       => null !== $global_score ? (int) $global_score : null,
             'pages_monitored'    => $pages_monitored,
             'pages_completed'    => $pages_completed,
+            'homepage_metrics'   => self::collect_wp_rocket_homepage_metrics( $table ),
+        );
+    }
+
+    /**
+     * Looks up the homepage's own row in wpr_performance_monitoring and
+     * extracts its Core Web Vitals from the `metric_data` JSON column.
+     * Matched against both a bare and trailing-slash form of home_url(),
+     * since it's undocumented which form WP Rocket stores the URL in.
+     *
+     * @param string $table Fully-prefixed wpr_performance_monitoring table name.
+     * @return array|null Null if no completed homepage row (or no metric_data
+     *                     on it) exists — e.g. no scan has completed yet, or
+     *                     this WP Rocket version predates metric_data.
+     */
+    private static function collect_wp_rocket_homepage_metrics( string $table ): ?array {
+        global $wpdb;
+
+        $home       = untrailingslashit( home_url() );
+        $home_slash = $home . '/';
+
+        $raw = $wpdb->get_var(
+            $wpdb->prepare(
+                "SELECT metric_data FROM {$table} WHERE status = 'completed' AND (url = %s OR url = %s) ORDER BY modified DESC LIMIT 1",
+                $home,
+                $home_slash
+            )
+        );
+
+        if ( empty( $raw ) ) {
+            return null;
+        }
+
+        $data = json_decode( $raw, true );
+        if ( ! is_array( $data ) ) {
+            return null;
+        }
+
+        return array(
+            'lcp_ms'  => isset( $data['largest_contentful_paint'] ) ? (float) $data['largest_contentful_paint'] : null,
+            'tbt_ms'  => isset( $data['total_blocking_time'] ) ? (float) $data['total_blocking_time'] : null,
+            'cls'     => isset( $data['cumulative_layout_shift'] ) ? (float) $data['cumulative_layout_shift'] : null,
+            'ttfb_ms' => isset( $data['time_to_first_byte'] ) ? (float) $data['time_to_first_byte'] : null,
         );
     }
 

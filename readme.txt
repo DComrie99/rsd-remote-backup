@@ -4,7 +4,7 @@ Tags: backup, google drive, onedrive, all-in-one wp migration, ai1wm
 Requires at least: 6.0
 Tested up to: 6.7
 Requires PHP: 7.4
-Stable tag: 1.0.2
+Stable tag: 1.0.3
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -54,6 +54,9 @@ Your OAuth consent screen is in "Testing" mode. Google expires refresh tokens af
 in that state. Publish your consent screen to "In production" in the Google Cloud Console.
 
 == Changelog ==
+
+= 1.0.3 =
+* New: server-stats' `wp_rocket` collector now also reports the homepage's own Core Web Vitals — Largest Contentful Paint, Total Blocking Time, Cumulative Layout Shift, and Time to First Byte — pulled from WP Rocket's own Rocket Insights `metric_data` for whichever monitored URL matches this site's home_url(). Null if Rocket Insights hasn't completed a homepage scan yet, or on WP Rocket versions that predate this column.
 
 = 1.0.2 =
 * Fix: closed a race condition where two overlapping backup-scanner runs (e.g. WP-Cron firing twice close together, or a manual scan/trigger overlapping a scheduled tick) could both enqueue the same backup file as separate jobs, resulting in it being compressed and uploaded twice concurrently. The scanner's enqueue check now holds a named MySQL lock across the check-then-insert, the same pattern already used for upload-slot claiming.
