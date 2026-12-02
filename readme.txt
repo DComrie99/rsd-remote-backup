@@ -4,7 +4,7 @@ Tags: backup, google drive, onedrive, all-in-one wp migration, ai1wm
 Requires at least: 6.0
 Tested up to: 6.7
 Requires PHP: 7.4
-Stable tag: 1.0.4
+Stable tag: 1.0.5
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -54,6 +54,10 @@ Your OAuth consent screen is in "Testing" mode. Google expires refresh tokens af
 in that state. Publish your consent screen to "In production" in the Google Cloud Console.
 
 == Changelog ==
+
+= 1.0.5 =
+* Fix: hosts that disable PHP's `exec()` (xneelo did so fleet-wide in December 2026) no longer risk a fatal "undefined function" error during upload compression. The cached compression method is re-detected as soon as `exec()` is found to be gone, so uploads fall back to PHP ZipArchive (or upload uncompressed) straight away instead of after the daily re-check.
+* Fix: gzip-compressed backups can now be downloaded and restore-staged on hosts without `exec()` or a `gzip` binary — decompression falls back to PHP's built-in zlib, with the decompressed-size cap enforced while streaming and truncated/corrupt `.gz` files rejected.
 
 = 1.0.4 =
 * New: server-stats' `wp_rocket` collector's `homepage_metrics` now also includes the homepage's own Rocket Insights `score` (previously only `global_score`, a site-wide average, was available) — lets CRM pair a homepage-specific score with the homepage-only Core Web Vitals already added in v1.0.3, for a "Rocket Insights" widget in the maintenance report.

@@ -12,6 +12,9 @@ defined( 'ABSPATH' ) || exit;
  *   native zip binary   → fallback if gzip isn't on PATH.
  *   PHP ZipArchive      → fallback when exec() is disabled entirely.
  *   none                → compression skipped, original file uploaded as-is.
+ *
+ * Decompressing a native-gzip backup falls back to PHP's zlib when exec() is
+ * unavailable, so .gz backups stay restorable on exec()-less hosts.
  */
 class RSD_RB_Compressor {
 
@@ -39,6 +42,17 @@ class RSD_RB_Compressor {
      */
     public static function compress( string $filepath ): ?array {
         $method = self::detect_method();
+
+        // The cached method can outlive the host capability it was detected
+        // against (detect_method() only re-probes daily) — e.g. a host that
+        // disables exec() mid-day, as xneelo did fleet-wide in 2026-12. On
+        // PHP 8 calling a disabled function is an uncaught "undefined
+        // function" Error that @ can't suppress, so re-detect immediately
+        // rather than ever reaching a native exec() call that would fatal.
+        if ( self::method_needs_exec( $method ) && ! self::exec_available() ) {
+            $method = self::detect_method( true );
+        }
+
         if ( 'none' === $method ) {
             return null;
         }
@@ -210,8 +224,21 @@ class RSD_RB_Compressor {
     }
 
     /** function_exists() already returns false for functions blocked via disable_functions. */
+    private static function exec_available(): bool {
+        return function_exists( 'exec' );
+    }
+
+    private static function method_needs_exec( string $method ): bool {
+        return in_array( $method, array( 'native-gzip', 'native-zip' ), true );
+    }
+
+    /** PHP's zlib extension can read gzip with no shell at all — the exec()-free fallback for native-gzip backups. */
+    private static function zlib_available(): bool {
+        return function_exists( 'inflate_init' ) && function_exists( 'inflate_add' );
+    }
+
     private static function binary_exists( string $bin ): bool {
-        if ( ! function_exists( 'exec' ) ) {
+        if ( ! self::exec_available() ) {
             return false;
         }
         @exec( 'command -v ' . escapeshellarg( $bin ) . ' 2>/dev/null', $out, $code );
@@ -224,6 +251,11 @@ class RSD_RB_Compressor {
     }
 
     private static function do_compress_file( string $src, string $dest, string $method ): bool {
+        // Last-line guard (benchmark() also lands here): never call a disabled exec().
+        if ( self::method_needs_exec( $method ) && ! self::exec_available() ) {
+            return false;
+        }
+
         switch ( $method ) {
             case 'native-gzip':
                 @exec( sprintf( 'gzip -1 -c %s > %s 2>/dev/null', escapeshellarg( $src ), escapeshellarg( $dest ) ), $out, $code );
@@ -279,8 +311,14 @@ class RSD_RB_Compressor {
         $ok = false;
         switch ( $method ) {
             case 'native-gzip':
-                @exec( sprintf( 'gzip -dc %s > %s 2>/dev/null', escapeshellarg( $src ), escapeshellarg( $dest ) ), $out, $code );
-                $ok = 0 === $code && file_exists( $dest ) && filesize( $dest ) > 0;
+                // Native binary first (fastest); PHP zlib when exec() or the
+                // gzip binary is unavailable. Both read the same .gz format.
+                if ( self::binary_exists( 'gzip' ) ) {
+                    @exec( sprintf( 'gzip -dc %s > %s 2>/dev/null', escapeshellarg( $src ), escapeshellarg( $dest ) ), $out, $code );
+                    $ok = 0 === $code && file_exists( $dest ) && filesize( $dest ) > 0;
+                } else {
+                    $ok = self::zlib_decompress( $src, $dest );
+                }
                 break;
 
             case 'native-zip':
@@ -333,13 +371,95 @@ class RSD_RB_Compressor {
     public static function method_available( string $method ): bool {
         switch ( $method ) {
             case 'native-gzip':
-                return self::binary_exists( 'gzip' );
+                return self::binary_exists( 'gzip' ) || self::zlib_available();
             case 'native-zip':
             case 'ziparchive':
                 return class_exists( 'ZipArchive' ) || self::binary_exists( 'unzip' );
             default:
                 return false;
         }
+    }
+
+    /**
+     * Stream-decompress a .gz file through PHP's zlib, no shell needed.
+     * Uses inflate_* rather than gzopen()/gzread(): gzread() silently returns
+     * whatever it could read from a truncated file, whereas inflate_get_status()
+     * tells us whether the gzip stream actually reached its end (the same
+     * failure `gzip -dc` reports with a non-zero exit). Enforces
+     * max_decompressed_bytes() while streaming, so a gzip bomb is stopped at
+     * the cap instead of filling the disk first (decompress()'s post-hoc size
+     * check still runs too).
+     */
+    private static function zlib_decompress( string $src, string $dest ): bool {
+        if ( ! self::zlib_available() ) {
+            return false;
+        }
+
+        $ctx = @inflate_init( ZLIB_ENCODING_GZIP );
+        if ( false === $ctx ) {
+            return false;
+        }
+        $in = @fopen( $src, 'rb' );
+        if ( ! $in ) {
+            return false;
+        }
+        $out = @fopen( $dest, 'wb' );
+        if ( ! $out ) {
+            fclose( $in );
+            return false;
+        }
+
+        $cap     = self::max_decompressed_bytes();
+        $written = 0;
+        $ok      = true;
+        while ( ! feof( $in ) ) {
+            $raw = fread( $in, 1024 * 1024 );
+            if ( false === $raw ) {
+                $ok = false;
+                break;
+            }
+            $chunk = @inflate_add( $ctx, $raw, ZLIB_SYNC_FLUSH );
+            if ( false === $chunk ) {
+                $ok = false; // Corrupt stream.
+                break;
+            }
+            if ( '' === $chunk ) {
+                if ( ZLIB_STREAM_END === inflate_get_status( $ctx ) ) {
+                    break;
+                }
+                continue;
+            }
+            $written += strlen( $chunk );
+            if ( $written > $cap ) {
+                RSD_RB_Logger::error( sprintf(
+                    'Compression: decompressed output of %s exceeds the %s cap — refusing to stage it.',
+                    basename( $src ),
+                    size_format( $cap, 2 )
+                ) );
+                $ok = false;
+                break;
+            }
+            if ( false === fwrite( $out, $chunk ) ) {
+                $ok = false;
+                break;
+            }
+        }
+
+        // Ran out of input before the gzip trailer → truncated download.
+        if ( $ok && ZLIB_STREAM_END !== inflate_get_status( $ctx ) ) {
+            RSD_RB_Logger::error( 'Compression: ' . basename( $src ) . ' is truncated or corrupt — gzip stream did not end cleanly.' );
+            $ok = false;
+        }
+
+        fclose( $in );
+        fclose( $out );
+
+        if ( ! $ok ) {
+            self::cleanup( $dest );
+            return false;
+        }
+
+        return file_exists( $dest ) && filesize( $dest ) > 0;
     }
 
     private static function extract_single_entry_zip( string $src, string $dest ): bool {
