@@ -4,7 +4,7 @@ Tags: backup, google drive, onedrive, all-in-one wp migration, ai1wm
 Requires at least: 6.0
 Tested up to: 6.7
 Requires PHP: 7.4
-Stable tag: 1.0.5
+Stable tag: 1.0.6
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -54,6 +54,10 @@ Your OAuth consent screen is in "Testing" mode. Google expires refresh tokens af
 in that state. Publish your consent screen to "In production" in the Google Cloud Console.
 
 == Changelog ==
+
+= 1.0.6 =
+* New: WordPress's "update succeeded" emails for automatic core, plugin and theme updates are now suppressed by default. Emails about failed updates are always sent, and a plugin/theme email is kept if any update in that batch failed. Switch success emails back on from the General tab ("Update Success Emails") or from the CRM.
+* New: `GET`/`POST /settings` REST endpoint — a general store of site settings the CRM can read and change remotely (first setting: `send_update_success_emails`). The same values are also reported under a new top-level `settings` key on `/server-stats`.
 
 = 1.0.5 =
 * Fix: hosts that disable PHP's `exec()` (xneelo did so fleet-wide in December 2026) no longer risk a fatal "undefined function" error during upload compression. The cached compression method is re-detected as soon as `exec()` is found to be gone, so uploads fall back to PHP ZipArchive (or upload uncompressed) straight away instead of after the daily re-check.

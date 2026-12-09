@@ -42,6 +42,7 @@ $options = array(
     'rsd_rb_api_key',
     'rsd_rb_last_scan',
     'rsd_rb_last_cron_heartbeat',
+    'rsd_rb_send_update_success_emails',
 );
 
 foreach ( $options as $option ) {

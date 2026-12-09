@@ -144,6 +144,19 @@ $current_provider = RSD_RB_Settings::get_provider();
                         </p>
                     </td>
                 </tr>
+                <tr>
+                    <th scope="row"><?php esc_html_e( 'Update Success Emails', 'rsd-remote-backup' ); ?></th>
+                    <td>
+                        <label>
+                            <input type="checkbox" name="rsd_rb_send_update_success_emails" value="1"
+                                   <?php checked( RSD_RB_Site_Settings::get( 'send_update_success_emails' ) ); ?> />
+                            <?php esc_html_e( 'Send WordPress\'s email when an automatic core, plugin or theme update succeeds.', 'rsd-remote-backup' ); ?>
+                        </label>
+                        <p class="description">
+                            <?php esc_html_e( 'Off by default. Emails about failed updates are always sent. This can also be changed from the CRM.', 'rsd-remote-backup' ); ?>
+                        </p>
+                    </td>
+                </tr>
             </table>
         </div><!-- #tab-general -->
 

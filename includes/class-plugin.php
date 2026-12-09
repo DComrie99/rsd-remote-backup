@@ -44,6 +44,9 @@ class RSD_RB_Plugin {
         // REST API
         add_action( 'rest_api_init', array( 'RSD_RB_Rest_Api', 'register_routes' ) );
 
+        // Remotely-switchable site behaviour (e.g. update-success email suppression).
+        RSD_RB_Site_Settings::register_hooks();
+
         // OneDrive clean callback endpoint (path-based, no query string — required by Entra).
         add_action( 'init',              array( $this, 'register_onedrive_rewrite' ) );
         add_filter( 'query_vars',        array( $this, 'add_onedrive_query_var' ) );

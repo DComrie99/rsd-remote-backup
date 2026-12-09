@@ -11,6 +11,8 @@ defined( 'ABSPATH' ) || exit;
  *   GET  /wp-json/rsd-rb/v1/server-stats  — core WP/server health + plugin-specific stats (e.g. WP Rocket Insights)
  *   GET  /wp-json/rsd-rb/v1/updates       — plugin/theme/core/translation update inventory
  *   POST /wp-json/rsd-rb/v1/self-update   — install an available rsd-remote-backup update
+ *   GET  /wp-json/rsd-rb/v1/settings      — remotely-switchable site settings (RSD_RB_Site_Settings)
+ *   POST /wp-json/rsd-rb/v1/settings      — change one or more of those settings
  *
  * Authentication: send the raw API key in either header:
  *   X-RSD-API-Key: <key>
@@ -67,6 +69,19 @@ class RSD_RB_Rest_Api {
             'methods'             => WP_REST_Server::CREATABLE,
             'callback'            => array( __CLASS__, 'install_self_update' ),
             'permission_callback' => array( __CLASS__, 'check_api_key' ),
+        ) );
+
+        register_rest_route( self::NAMESPACE, '/settings', array(
+            array(
+                'methods'             => WP_REST_Server::READABLE,
+                'callback'            => array( __CLASS__, 'get_settings' ),
+                'permission_callback' => array( __CLASS__, 'check_api_key' ),
+            ),
+            array(
+                'methods'             => WP_REST_Server::CREATABLE,
+                'callback'            => array( __CLASS__, 'update_settings' ),
+                'permission_callback' => array( __CLASS__, 'check_api_key' ),
+            ),
         ) );
     }
 
@@ -252,6 +267,46 @@ class RSD_RB_Rest_Api {
         $status = isset( $result['error'] ) ? 500 : 200;
 
         return new WP_REST_Response( $result, $status );
+    }
+
+    // -------------------------------------------------------------------------
+    // GET /settings, POST /settings
+
+    public static function get_settings( WP_REST_Request $request ): WP_REST_Response {
+        if ( ! RSD_RB_License::is_valid() ) {
+            return new WP_REST_Response( array( 'error' => 'Plugin is not licensed.' ), 403 );
+        }
+
+        return new WP_REST_Response( array(
+            'settings'    => RSD_RB_Site_Settings::get_all(),
+            'definitions' => RSD_RB_Site_Settings::describe(),
+        ), 200 );
+    }
+
+    /**
+     * Body: a JSON object of key => new value, e.g. {"send_update_success_emails": true}.
+     * Partial updates are fine; unknown keys or bad values reject the whole request.
+     */
+    public static function update_settings( WP_REST_Request $request ): WP_REST_Response {
+        if ( ! RSD_RB_License::is_valid() ) {
+            return new WP_REST_Response( array( 'error' => 'Plugin is not licensed.' ), 403 );
+        }
+
+        $changes = $request->get_json_params();
+        if ( ! is_array( $changes ) ) {
+            return new WP_REST_Response( array( 'error' => 'Request body must be a JSON object of settings.' ), 400 );
+        }
+
+        $result = RSD_RB_Site_Settings::update( $changes );
+        if ( is_wp_error( $result ) ) {
+            $data = $result->get_error_data();
+            return new WP_REST_Response( array( 'error' => $result->get_error_message() ), (int) ( $data['status'] ?? 400 ) );
+        }
+
+        return new WP_REST_Response( array(
+            'settings' => RSD_RB_Site_Settings::get_all(),
+            'changed'  => $result,
+        ), 200 );
     }
 
     // -------------------------------------------------------------------------

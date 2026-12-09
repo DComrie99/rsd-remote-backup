@@ -29,6 +29,7 @@ class RSD_RB_Server_Stats {
             'provider_connection' => self::collect_provider_connection(),
             'plugins'             => $plugins,
             'ssl'                 => self::collect_ssl(),
+            'settings'            => RSD_RB_Site_Settings::get_all(),
         );
     }
 

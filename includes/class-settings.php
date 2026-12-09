@@ -40,6 +40,10 @@ class RSD_RB_Settings {
         register_setting( self::GROUP, 'rsd_rb_od_account_type',      array( 'sanitize_callback' => array( __CLASS__, 'sanitize_od_account_type' ) ) );
 
         register_setting( self::GROUP, 'rsd_rb_license_key', array( 'sanitize_callback' => array( __CLASS__, 'sanitize_license_key' ) ) );
+
+        // Also switchable remotely via /settings (RSD_RB_Site_Settings). Stored as 1/0,
+        // not true/false, so a saved "off" is distinguishable from "never set".
+        register_setting( self::GROUP, 'rsd_rb_send_update_success_emails', array( 'sanitize_callback' => array( __CLASS__, 'sanitize_bool_int' ) ) );
     }
 
     // -----------------------------------------------------------------
@@ -85,6 +89,10 @@ class RSD_RB_Settings {
 
     public static function sanitize_bool( $value ): bool {
         return (bool) $value;
+    }
+
+    public static function sanitize_bool_int( $value ): int {
+        return $value ? 1 : 0;
     }
 
     public static function sanitize_google_client_secret( $value ): string {
